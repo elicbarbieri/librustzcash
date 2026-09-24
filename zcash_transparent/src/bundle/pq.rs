@@ -152,6 +152,8 @@ impl<V: Copy> Output<V> {
 #[derive(Clone, Debug, PartialEq)]
 pub struct Input<A: Authorization>(TxIn<A>);
 
+impl<A: Authorization + PartialEq> Eq for Input<A> where A::ScriptSig: Eq {}
+
 impl<A: Authorization> Input<A> {
     /// Constructs an input, rejecting [`OutPoint::NULL`].
     pub fn new(prevout: OutPoint, script_sig: A::ScriptSig, sequence: u32) -> Result<Self, Error> {
