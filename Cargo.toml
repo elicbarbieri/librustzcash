@@ -232,3 +232,9 @@ unexpected_cfgs = { level = "warn", check-cfg = [
   'cfg(zcash_unstable, values("nutachyon", "zip233"))',
   'cfg(live_network_tests)',
 ] }
+
+# orchard, sapling-crypto = elicbarbieri forks: upstream maint/0.16.x + zcash/orchard#562,
+# upstream maint/0.9.x + zcash/sapling-crypto#204; drop once released
+[patch.crates-io]
+orchard = { git = "https://github.com/elicbarbieri/orchard.git", rev = "4c9178ae01d549071f5542376a65bf44ab8c9618" }
+sapling-crypto = { git = "https://github.com/elicbarbieri/sapling-crypto.git", rev = "0776242d881c65ce9184c5f7dbb185cbe3d72de6" }
