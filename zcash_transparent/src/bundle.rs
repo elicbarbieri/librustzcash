@@ -58,6 +58,8 @@ pub struct Bundle<A: Authorization, V> {
     pub(crate) authorization: A,
 }
 
+impl<A: Authorization + Eq, V: Eq> Eq for Bundle<A, V> where A::ScriptSig: Eq {}
+
 impl<A: Authorization, V> Bundle<A, V> {
     /// Constructs a bundle from separate legacy and PQ lists. Nonempty PQ lists require V7.
     pub fn from_parts(
@@ -264,6 +266,8 @@ pub struct TxIn<A: Authorization> {
     #[deprecated(since = "0.4.1", note = "use the sequence() accessor instead.")]
     pub sequence: u32,
 }
+
+impl<A: Authorization + PartialEq> Eq for TxIn<A> where A::ScriptSig: Eq {}
 
 #[allow(deprecated)]
 impl<A: Authorization> TxIn<A> {
