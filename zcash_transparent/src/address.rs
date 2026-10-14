@@ -54,6 +54,12 @@ impl PartialEq for Script {
 
 impl Eq for Script {}
 
+impl core::hash::Hash for Script {
+    fn hash<H: core::hash::Hasher>(&self, state: &mut H) {
+        self.0.0.hash(state)
+    }
+}
+
 impl From<script::FromChain> for Script {
     fn from(value: script::FromChain) -> Self {
         Self(script::Code(value.to_bytes()))
