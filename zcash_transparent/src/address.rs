@@ -56,6 +56,12 @@ impl PartialEq for Script {
 
 impl Eq for Script {}
 
+impl core::hash::Hash for Script {
+    fn hash<H: core::hash::Hasher>(&self, state: &mut H) {
+        self.0.0.hash(state)
+    }
+}
+
 impl Script {
     /// Reads a CompactSize-prefixed script.
     ///
