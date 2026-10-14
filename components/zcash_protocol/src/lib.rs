@@ -30,6 +30,9 @@ pub mod memo;
 pub mod value;
 pub mod zip318;
 
+mod block_hash;
+pub use block_hash::BlockHash;
+
 mod txid;
 pub use txid::TxId;
 
@@ -80,7 +83,7 @@ pub mod testing {
 
     use super::ShieldedPool;
 
-    pub use crate::txid::testing::arb_txid;
+    pub use crate::{block_hash::testing::arb_block_hash, txid::testing::arb_txid};
 
     /// A [`proptest`] strategy that yields a [`ShieldedPool`] variant uniformly at
     /// random.
