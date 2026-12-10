@@ -20,7 +20,8 @@ use zcash_protocol::{
 use zcash_script::script;
 
 use super::{
-    Authorized, Transaction, TransactionBytes, TransactionData, TxVersion, V7ValidationError,
+    Authorized, CompressedTransaction, Transaction, TransactionBytes, TransactionData, TxVersion,
+    V7ValidationError,
     bytes::{
         LegacyTransparentBundleBytes, PqOutputBytes, TransparentAuthBytes, TransparentBundleBytes,
         TransparentEffectsBytes, TransparentInputAuthBytes, TransparentInputEffectingBytes,
@@ -830,6 +831,90 @@ fn mixed_pq_wire_and_digests_match_python_vectors() {
     let effects = tx.into_effects().unwrap();
     assert_eq!(effects.txid(), decoded.txid());
     assert_eq!(effects.transparent_bundle().unwrap().pq_inputs().len(), 2);
+}
+
+#[test]
+fn compressed_pq_transactions_keep_the_typed_digests() {
+    let mixed = data(bundle()).freeze().unwrap();
+
+    let mut coinbase = data(Bundle::from_parts(
+        vec![],
+        vec![],
+        vec![],
+        vec![coin(7000, 0x66)],
+        TransparentAuthorized,
+    ));
+    let mut vp = ValuePoolDeltasBuilder::new();
+    vp.set(
+        BundleId::new(BundleType::TRANSPARENT, BundleVariant::DEFAULT),
+        (-7000i64).try_into().unwrap(),
+    )
+    .unwrap();
+    vp.set(
+        BundleId::new(BundleType::COINBASE, BundleVariant::DEFAULT),
+        7000i64.try_into().unwrap(),
+    )
+    .unwrap();
+    coinbase.value_pool_deltas = vp.build();
+    coinbase.coinbase_bundle = Some(Box::new(
+        super::zip248::CoinbaseBundle::from_parts(
+            BlockHeight::from_u32(100),
+            amount(7000),
+            vec![],
+            vec![],
+            None,
+        )
+        .unwrap(),
+    ));
+    coinbase.check_v7_consensus_rules().unwrap();
+    let coinbase = coinbase.freeze().unwrap();
+
+    for (name, tx) in [("mixed", &mixed), ("coinbase", &coinbase)] {
+        let mut wire = Vec::new();
+        tx.write(&mut wire).unwrap();
+
+        let compressed = CompressedTransaction::read(&wire[..]).unwrap();
+        assert_eq!(compressed.txid(), tx.txid(), "{name}");
+        assert_eq!(
+            compressed.auth_commitment(&()).unwrap(),
+            Some(tx.auth_commitment(&()).unwrap()),
+            "{name}"
+        );
+        assert_eq!(
+            CompressedTransaction::from_bytes(compressed.bytes().clone(), &()).unwrap(),
+            compressed,
+            "{name}"
+        );
+        let mut reencoded = Vec::new();
+        compressed.write(&mut reencoded).unwrap();
+        assert_eq!(reencoded, wire, "{name}");
+
+        let decompressed = compressed.clone().decompress(BranchId::Nu8).unwrap();
+        assert_eq!(decompressed.txid(), tx.txid(), "{name}");
+        assert_eq!(
+            decompressed.auth_commitment(&()).unwrap(),
+            tx.auth_commitment(&()).unwrap(),
+            "{name}"
+        );
+        assert_eq!(
+            decompressed.transparent_bundle(),
+            tx.transparent_bundle(),
+            "{name}"
+        );
+        assert_eq!(decompressed.compress().unwrap(), compressed, "{name}");
+    }
+
+    let mut wire = Vec::new();
+    mixed.write(&mut wire).unwrap();
+    let compressed = CompressedTransaction::read(&wire[..]).unwrap();
+    assert_eq!(
+        hex::encode(compressed.txid().as_ref()),
+        super::zip248_vectors::hex("pq-mixed.txid")
+    );
+    assert_eq!(
+        hex::encode(compressed.auth_commitment(&()).unwrap().unwrap().as_bytes()),
+        super::zip248_vectors::hex("pq-mixed.auth")
+    );
 }
 
 #[test]
