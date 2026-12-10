@@ -178,6 +178,8 @@ proptest! {
         prop_assert_eq!(bytes.v7_txid(&()).unwrap(), tx.txid());
         prop_assert_eq!(parsed.txid(), tx.txid());
         prop_assert_eq!(bytes.v7_auth_commitment(&()).unwrap(), tx.auth_commitment(&()).unwrap());
+        prop_assert_eq!(bytes.txid(&()).unwrap(), tx.txid());
+        prop_assert_eq!(bytes.auth_commitment(&()).unwrap(), Some(tx.auth_commitment(&()).unwrap()));
 
         let reauthorized = super::tests::with_test_transparent_auth(parsed.into_data(), vec![], vec![]);
         let mapped = reauthorized.transparent_bundle().unwrap();
