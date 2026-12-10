@@ -3,8 +3,8 @@ use proptest::prelude::*;
 #[cfg(test)]
 use {
     crate::transaction::{
-        Authorization, Authorized, EffectsOnly, Transaction, TransactionData, TransactionDigest,
-        TxVersion, Zip244Digests,
+        Authorization, Authorized, CompressedTransaction, EffectsOnly, Transaction,
+        TransactionData, TransactionDigest, TxVersion, Zip244Digests,
         bytes::TransactionBytes,
         coinbase::is_coinbase,
         sighash::{PrecomputedSighashData, SignableInput},
@@ -2157,6 +2157,24 @@ fn check_roundtrip(tx: Transaction) -> Result<(), TestCaseError> {
     txo.write(&mut reserialized).unwrap();
     prop_assert_eq!(&txn_bytes, &reserialized);
 
+    // Compressed tier: byte-identical re-encoding, the identity `Transaction::read` computes
+    // (also when recomputed from the wire fields), and `compress` inverting `decompress`
+    let compressed = CompressedTransaction::read(&txn_bytes[..]).unwrap();
+    let mut compressed_bytes = vec![];
+    compressed.write(&mut compressed_bytes).unwrap();
+    prop_assert_eq!(&compressed_bytes, &txn_bytes);
+    prop_assert_eq!(compressed.txid(), txo.txid());
+    prop_assert_eq!(
+        &CompressedTransaction::from_bytes(compressed.bytes().clone(), &()).unwrap(),
+        &compressed
+    );
+    let decompressed = compressed
+        .clone()
+        .decompress(tx.consensus_branch_id())
+        .unwrap();
+    prop_assert_eq!(decompressed.txid(), txo.txid());
+    prop_assert_eq!(&decompressed.compress().unwrap(), &compressed);
+
     prop_assert_eq!(tx.version(), txo.version());
     prop_assert_eq!(tx.lock_time(), txo.lock_time());
     prop_assert_eq!(tx.transparent_bundle(), txo.transparent_bundle());
@@ -2476,6 +2494,51 @@ impl Authorization for TestUnauthorized {
     type TransparentAuth = TestTransparentAuth;
     type SaplingAuth = sapling::bundle::Authorized;
     type OrchardAuth = orchard::bundle::Authorized;
+}
+
+/// Non-canonical Sapling `cv`: parses & is identified (no curve arithmetic), fails at
+/// `decompress`, and `Transaction::read` still rejects it
+#[test]
+fn non_canonical_sapling_cv_is_rejected_on_decompress_not_parse() {
+    let tv = self::data::zip_0244::make_test_vectors()
+        .into_iter()
+        .find(|tv| {
+            Transaction::read(&tv.tx[..], BranchId::Nu5)
+                .unwrap()
+                .sapling_bundle()
+                .is_some_and(|b| !b.shielded_spends().is_empty())
+        })
+        .expect("a ZIP 244 vector has a Sapling spend");
+    let tx = Transaction::read(&tv.tx[..], BranchId::Nu5).unwrap();
+    let spends = tx.sapling_bundle().unwrap().shielded_spends();
+
+    // v5 layout: header ‖ transparent ‖ CompactSize(nSpendsSapling) ‖ spend[0].cv ‖ ..
+    let mut prefix = vec![];
+    tx.write_v5_header(&mut prefix).unwrap();
+    tx.write_transparent(&mut prefix).unwrap();
+    zcash_encoding::CompactSize::write(&mut prefix, spends.len()).unwrap();
+    let cv = spends[0].cv().to_bytes();
+    let cv_range = prefix.len()..prefix.len() + cv.len();
+    assert_eq!(&tv.tx[cv_range.clone()], &cv[..], "offset of spend[0].cv");
+
+    // All-ones: y >= p, not a canonical Jubjub encoding
+    let mut bytes = tv.tx.clone();
+    bytes[cv_range].fill(0xff);
+
+    let compressed =
+        CompressedTransaction::read(&bytes[..]).expect("parse does no curve arithmetic");
+    assert_ne!(compressed.txid().as_ref(), &tv.txid, "txid covers the cv");
+    let mut reencoded = vec![];
+    compressed.write(&mut reencoded).unwrap();
+    assert_eq!(reencoded, bytes);
+    assert_eq!(
+        compressed
+            .decompress(BranchId::Nu5)
+            .map(|tx| tx.txid())
+            .map_err(|e| e.kind()),
+        Err(corez::io::ErrorKind::InvalidInput)
+    );
+    assert!(Transaction::read(&bytes[..], BranchId::Nu5).is_err());
 }
 
 #[test]

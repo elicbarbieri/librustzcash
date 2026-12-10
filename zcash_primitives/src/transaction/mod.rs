@@ -8,6 +8,7 @@ pub mod builder;
 pub mod bytes;
 pub mod coinbase;
 pub mod components;
+mod compressed;
 pub mod fees;
 pub mod sighash;
 mod sighash_v4;
@@ -66,7 +67,7 @@ use self::{
     },
     components::{orchard as orchard_serialization, sapling as sapling_serialization, sprout},
     txid::{BlockTxCommitmentDigester, TxIdDigester, to_txid},
-    util::sha256d::{HashReader, HashWriter},
+    util::sha256d::HashWriter,
     zip248::{
         BundleDigestProvider, BundleId, BundleType, BundleVariant, V7DigestError, ValuePoolDeltas,
     },
@@ -75,6 +76,7 @@ use self::{
 #[cfg(feature = "circuits")]
 use ::sapling::builder as sapling_builder;
 
+pub use self::compressed::CompressedTransaction;
 pub use zcash_protocol::TxId;
 
 /// An accounting error constructing transaction data from bundles.
@@ -2468,7 +2470,8 @@ impl Transaction {
         Ok(Transaction { txid, data })
     }
 
-    /// Reads a transaction from its wire encoding.
+    /// Reads a transaction from its wire encoding: [`CompressedTransaction::read`], then
+    /// [`CompressedTransaction::decompress`].
     ///
     /// Interprets supported bundles and computes the transaction identifier without
     /// transaction-local consensus validation. Known V7 bundles with unsupported
@@ -2480,16 +2483,7 @@ impl Transaction {
     /// Unsupported V7 effecting identifiers are rejected before their payloads are read.
     /// See [`TransactionData::from_bytes`] for typed conversion requirements.
     pub fn read<R: Read>(reader: R, consensus_branch_id: BranchId) -> io::Result<Self> {
-        Self::read_with_effects_check(reader, consensus_branch_id, &(), |key| {
-            if bytes::has_recognized_effect_codec(key.bundle_type(), key.bundle_variant()) {
-                Ok(())
-            } else {
-                Err(io::Error::new(
-                    io::ErrorKind::InvalidData,
-                    alloc::format!("{}", V7DigestError::MissingEffectsDigest { key }),
-                ))
-            }
-        })
+        CompressedTransaction::read(reader)?.decompress(consensus_branch_id)
     }
 
     /// Reads a transaction, resolving retained bundle digests with `provider`.
@@ -2508,41 +2502,8 @@ impl Transaction {
         consensus_branch_id: BranchId,
         provider: &impl BundleDigestProvider,
     ) -> io::Result<Self> {
-        Self::read_with_effects_check(reader, consensus_branch_id, provider, |_| Ok(()))
-    }
-
-    fn read_with_effects_check<R: Read>(
-        reader: R,
-        consensus_branch_id: BranchId,
-        provider: &impl BundleDigestProvider,
-        check_effect: impl Fn(BundleId) -> io::Result<()>,
-    ) -> io::Result<Self> {
-        let mut reader = HashReader::new(reader);
-        let version = TxVersion::read(&mut reader)?;
-        let (bytes, legacy_hash) = match version {
-            TxVersion::Sprout(_) | TxVersion::V3 | TxVersion::V4 => {
-                let bytes = TransactionBytes::read_after_version(&mut reader, version)?;
-                (bytes, reader.into_hash().into())
-            }
-            _ => (
-                TransactionBytes::read_after_version_with_effects_check(
-                    reader.into_base_reader(),
-                    version,
-                    check_effect,
-                )?,
-                [0; 32],
-            ),
-        };
-        let data = TransactionData::from_bytes(bytes, consensus_branch_id)?;
-        match version {
-            TxVersion::Sprout(_) | TxVersion::V3 | TxVersion::V4 => Ok(Transaction {
-                txid: TxId::from_bytes(legacy_hash),
-                data,
-            }),
-            TxVersion::V7 => Self::from_data_v7(data, provider)
-                .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error)),
-            _ => Self::from_data(data),
-        }
+        CompressedTransaction::read_with_bundle_digests(reader, provider)?
+            .decompress(consensus_branch_id)
     }
 
     /// Reads a version 7 transaction and checks its transaction-local rules.
