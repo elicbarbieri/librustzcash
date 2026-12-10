@@ -5,6 +5,7 @@ use {
     crate::transaction::{
         Authorization, Authorized, EffectsOnly, Transaction, TransactionData, TransactionDigest,
         TxVersion, Zip244Digests,
+        bytes::TransactionBytes,
         coinbase::is_coinbase,
         sighash::{PrecomputedSighashData, SignableInput},
         sighash_v4::{v4_signature_hash, zip143_digests},
@@ -2194,6 +2195,19 @@ fn check_roundtrip(tx: Transaction) -> Result<(), TestCaseError> {
             txo.auth_commitment(&()).unwrap(),
         );
         prop_assert_eq!(auth.as_bytes(), auth_o.as_bytes());
+
+        // Byte layer: same digests as the typed layer, with no point decoded
+        let bytes = TransactionBytes::read(&txn_bytes[..]).unwrap();
+        prop_assert_eq!(bytes.txid(&()).unwrap(), txo.txid());
+        let auth_bytes = bytes.auth_commitment(&()).unwrap();
+        match tx.version() {
+            TxVersion::Sprout(_) | TxVersion::V3 | TxVersion::V4 => {
+                prop_assert_eq!(auth_bytes, None)
+            }
+            TxVersion::V5 | TxVersion::V6 | TxVersion::V7 => {
+                prop_assert_eq!(auth_bytes, Some(auth_o))
+            }
+        }
     }
     Ok(())
 }
@@ -2476,6 +2490,14 @@ fn zip_0244() {
 
         assert_eq!(tx.txid.as_ref(), &tv.txid);
         assert_eq!(tx.auth_commitment(&()).unwrap().as_ref(), &tv.auth_digest);
+
+        // Byte-layer digests (no point decoded) match the vectors
+        let bytes = TransactionBytes::read(&tv.tx[..]).unwrap();
+        assert_eq!(bytes.txid(&()).unwrap().as_ref(), &tv.txid);
+        assert_eq!(
+            bytes.auth_commitment(&()).unwrap().unwrap().as_ref(),
+            &tv.auth_digest
+        );
 
         let txdata = tx.deref();
 

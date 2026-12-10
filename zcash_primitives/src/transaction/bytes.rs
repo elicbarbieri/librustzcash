@@ -56,6 +56,8 @@ use crate::encoding::{ReadBytesExt, WriteBytesExt};
 use super::{
     TxId, TxVersion, Zip244Digests,
     sighash::V7SighashData,
+    txid::LegacyDigestParts,
+    util::sha256d::HashWriter,
     zip248::{BundleDigestProvider, BundleId, V7DigestError},
 };
 
@@ -554,6 +556,101 @@ impl TransactionBytes {
         Ok(())
     }
 
+    /// Computes the transaction identifier from the wire fields, decoding no protocol value
+    ///
+    /// - v1–v4: SHA-256d of the encoding
+    /// - v5: [ZIP 244], v6: [ZIP 229] (raw `nConsensusBranchId` committed verbatim)
+    /// - v7: [`Self::v7_txid`] (`provider` consulted for uninterpreted bundles only)
+    /// - Equal to [`Transaction::txid`] of the typed conversion, whenever that conversion succeeds
+    ///
+    /// # Errors
+    ///
+    /// - A field with no wire encoding (script longer than the CompactSize limit)
+    /// - A body that the version cannot carry
+    /// - v7: the errors of [`Self::v7_txid`], as [`io::ErrorKind::InvalidData`]
+    ///
+    /// [`Transaction::txid`]: super::Transaction::txid
+    /// [ZIP 229]: https://zips.z.cash/zip-0229
+    /// [ZIP 244]: https://zips.z.cash/zip-0244#txid-digest
+    pub fn txid(&self, provider: &impl BundleDigestProvider) -> io::Result<TxId> {
+        match &self.body {
+            TransactionBodyBytes::Legacy(_) => {
+                let mut writer = HashWriter::default();
+                self.write(&mut writer)?;
+                Ok(TxId::from_bytes(writer.into_hash().into()))
+            }
+            TransactionBodyBytes::V5(_) | TransactionBodyBytes::V6(_) => self
+                .legacy_digest_parts()
+                .map(|parts| parts.txid())
+                .transpose()?
+                .flatten()
+                .ok_or_else(body_version_mismatch),
+            TransactionBodyBytes::V7(_) => self
+                .v7_txid(provider)
+                .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error)),
+        }
+    }
+
+    /// Computes the authorizing-data commitment from the wire fields, decoding no protocol value
+    ///
+    /// - v1–v4: `None` (no encoded branch ID to personalize it; [ZIP 244] assigns a placeholder)
+    /// - v5: [ZIP 244], v6: [ZIP 229] (raw `nConsensusBranchId` committed verbatim)
+    /// - v7: [`Self::v7_auth_commitment`] (`provider` consulted for uninterpreted bundles only)
+    /// - Equal to [`Transaction::auth_commitment`] of the typed conversion, for v5 onward
+    ///
+    /// # Errors
+    ///
+    /// - A field with no wire encoding (script longer than the CompactSize limit)
+    /// - A body that the version cannot carry
+    /// - v7: the errors of [`Self::v7_auth_commitment`], as [`io::ErrorKind::InvalidData`]
+    ///
+    /// [`Transaction::auth_commitment`]: super::Transaction::auth_commitment
+    /// [ZIP 229]: https://zips.z.cash/zip-0229
+    /// [ZIP 244]: https://zips.z.cash/zip-0244#authorizing-data-commitment
+    pub fn auth_commitment(
+        &self,
+        provider: &impl BundleDigestProvider,
+    ) -> io::Result<Option<Blake2bHash>> {
+        match &self.body {
+            TransactionBodyBytes::Legacy(_) => Ok(None),
+            TransactionBodyBytes::V5(_) | TransactionBodyBytes::V6(_) => self
+                .legacy_digest_parts()
+                .ok_or_else(body_version_mismatch)?
+                .auth_commitment()
+                .map(Some),
+            TransactionBodyBytes::V7(_) => self
+                .v7_auth_commitment(provider)
+                .map(Some)
+                .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error)),
+        }
+    }
+
+    /// Borrows the fields that the v5 & v6 digest trees commit to, `None` for any other body
+    fn legacy_digest_parts(&self) -> Option<LegacyDigestParts<'_>> {
+        let (transparent, sapling, orchard, ironwood) = match &self.body {
+            TransactionBodyBytes::V5(body) => {
+                (&body.transparent, &body.sapling, &body.orchard, None)
+            }
+            TransactionBodyBytes::V6(body) => (
+                &body.transparent,
+                &body.sapling,
+                &body.orchard,
+                body.ironwood.as_ref(),
+            ),
+            TransactionBodyBytes::Legacy(_) | TransactionBodyBytes::V7(_) => return None,
+        };
+        Some(LegacyDigestParts {
+            version: self.version,
+            consensus_branch_id: self.raw_consensus_branch_id()?,
+            lock_time: self.lock_time(),
+            expiry_height: self.expiry_height(),
+            transparent,
+            sapling: sapling.as_ref(),
+            orchard: orchard.as_ref(),
+            ironwood,
+        })
+    }
+
     /// Computes the [ZIP 248](https://zips.z.cash/zip-0248) transaction digest
     /// tree for a version 7 transaction.
     ///
@@ -710,6 +807,13 @@ impl TransactionBytes {
             .expect("writing to a hasher is infallible");
         Ok(h.finalize())
     }
+}
+
+fn body_version_mismatch() -> io::Error {
+    io::Error::new(
+        io::ErrorKind::InvalidInput,
+        "transaction body does not match the transaction version",
+    )
 }
 
 /// Checks the v7 header's nonzero branch-ID encoding constraint.
